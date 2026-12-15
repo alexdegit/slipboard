@@ -2,11 +2,14 @@
 # 编译并打包 dist/拾贴.app。固定用同一个证书签名，辅助功能授权才不会在重新编译后失效。
 set -euo pipefail
 cd "$(dirname "$0")/.."
-swift build -c release
+# SHITIE_ARCHS 可指定多个架构，例如 "arm64 x86_64"。
+archs=(); for a in ${SHITIE_ARCHS:-}; do archs+=(--arch "$a"); done
+swift build -c release ${archs[@]+"${archs[@]}"}
+binary="$(swift build -c release ${archs[@]+"${archs[@]}"} --show-bin-path)/ShiTie"
 app="dist/拾贴.app"
 rm -rf "$app" dist/icon.iconset
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp .build/release/ShiTie "$app/Contents/MacOS/ShiTie"
+cp "$binary" "$app/Contents/MacOS/ShiTie"
 swift scripts/icon.swift dist/icon.iconset
 iconutil -c icns dist/icon.iconset -o "$app/Contents/Resources/AppIcon.icns"
 cat > "$app/Contents/Info.plist" <<'P'

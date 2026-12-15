@@ -1,6 +1,28 @@
-# 拾贴
+# 拾贴 Slipboard
 
-Mac 剪贴板历史：复制过的文字、图片、文件按原格式保存，随时搜索、粘贴回去。数据只在本机，不联网。
+免费开源的 Mac 剪贴板历史工具。复制过的文字、图片、文件按原格式保存，随时搜索、粘贴回去。历史加密存在本机，不联网；复制到密码时不保存，只能粘贴一次。
+
+*A free, open-source clipboard history app for macOS. Encrypted, local-only, and it never stores the passwords it detects. The interface is in Chinese.*
+
+![拾贴界面](docs/screenshot.png)
+
+## 下载安装
+
+需要 macOS 14 或更高版本。在 Apple 芯片上开发和测试；安装包也含 Intel 版本，但没有在 Intel 真机上测过，图片文字搜索可能不可用。
+
+1. 在 [Releases](https://github.com/alexdegit/slipboard/releases/latest) 下载 `Slipboard.zip`，解压后把“拾贴”拖进“应用程序”。
+2. 双击打开。安装包没有经过 Apple 公证，系统第一次会拦下：到“系统设置 → 隐私与安全性”，在页面下方点“仍要打开”。介意的话可以自己编译，见下文。
+3. 打开后没有窗口，图标在菜单栏。按 `⌃V`（control + V）唤出。
+4. 在“系统设置 → 隐私与安全性 → 辅助功能”里打开“拾贴”，才能自动粘贴。
+5. 在菜单栏图标里勾选“登录时打开”，重启后才会继续记录。
+
+`⌃V` 会被拾贴占用。如果你在终端等软件里要用它，请在菜单栏换一个快捷键。
+
+更新版本后，系统可能要求重新授权辅助功能，并询问是否允许访问钥匙串里的“拾贴历史加密密钥”，选“始终允许”即可。
+
+## 让你的 AI 自己做一个
+
+不想装别人的软件？把 [PROMPT.md](PROMPT.md) 里的提示词发给你的 AI 编程助手，让它按你的口味做一个。
 
 ## 使用
 
@@ -42,8 +64,15 @@ Mac 剪贴板历史：复制过的文字、图片、文件按原格式保存，�
 ## 开发
 
 ```
-swift test          # 测试，使用独立剪贴板
-scripts/build.sh    # 生成 dist/拾贴.app
+swift test            # 测试，使用独立剪贴板
+scripts/build.sh      # 生成 dist/拾贴.app，用你的开发证书签名，没有则用临时签名
+scripts/release.sh    # 生成 dist/Slipboard.zip，通用架构，签名不含个人信息
 ```
 
+需要 Xcode。没有第三方依赖。
+
 `SHITIE_HOME`、`SHITIE_PASTEBOARD`、`SHITIE_SHOW=1` 可让 App 使用测试目录、测试剪贴板并在启动时打开面板。
+
+## 许可
+
+[MIT](LICENSE)。拾贴是独立项目，与 Paste 及其开发者无关。
