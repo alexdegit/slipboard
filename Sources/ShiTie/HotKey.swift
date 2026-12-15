@@ -1,10 +1,11 @@
 import Carbon.HIToolbox
 
 enum Shortcut: String, CaseIterable {
-    case optionV, controlCommandV, shiftCommandV
+    case controlV, optionV, controlCommandV, shiftCommandV
 
     var label: String {
         switch self {
+        case .controlV: return "⌃V"
         case .optionV: return "⌥V"
         case .controlCommandV: return "⌃⌘V"
         case .shiftCommandV: return "⇧⌘V"
@@ -13,6 +14,7 @@ enum Shortcut: String, CaseIterable {
 
     var modifiers: UInt32 {
         switch self {
+        case .controlV: return UInt32(controlKey)
         case .optionV: return UInt32(optionKey)
         case .controlCommandV: return UInt32(controlKey | cmdKey)
         case .shiftCommandV: return UInt32(shiftKey | cmdKey)

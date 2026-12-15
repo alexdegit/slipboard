@@ -13,7 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let defaults = UserDefaults.standard
 
     private var shortcut: Shortcut {
-        get { defaults.string(forKey: "shortcut").flatMap(Shortcut.init) ?? .optionV }
+        get { defaults.string(forKey: "shortcut").flatMap(Shortcut.init) ?? .controlV }
         set { defaults.set(newValue.rawValue, forKey: "shortcut") }
     }
 
