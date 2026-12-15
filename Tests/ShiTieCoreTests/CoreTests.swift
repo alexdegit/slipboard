@@ -331,4 +331,22 @@ final class CoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: item(orphan).path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: item(id, "files").path))
     }
+
+    func testTransientContentFollowsSetting() {
+        for type in Snapshot.transientTypes {
+            board.clearContents()
+            let item = NSPasteboardItem()
+            item.setString("临时", forType: .string)
+            item.setData(Data(), forType: .init(type))
+            board.writeObjects([item])
+            XCTAssertNil(Snapshot(pasteboard: board), type)
+            XCTAssertNotNil(Snapshot(pasteboard: board, ignoringTransient: false), type)
+        }
+    }
+
+    func testContainsSecret() throws {
+        XCTAssertTrue(try text("密码：abcd1234").containsSecret)
+        XCTAssertFalse(try text("普通文字").containsSecret)
+        XCTAssertFalse(try copy([[(.fileURL, URL(filePath: "/tmp/password=abc123").dataRepresentation)]]).containsSecret)
+    }
 }

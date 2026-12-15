@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var shelf: ShelfController!
     private var monitor: ClipboardMonitor!
     private var hotKey: HotKey!
+    private var oneTimePaste: OneTimePaste!
     private var statusItem: NSStatusItem!
     private let defaults = UserDefaults.standard
 
@@ -28,7 +29,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         set { defaults.set(newValue, forKey: "secretMinutes") }
     }
 
-    private let clearDelay: TimeInterval = 120
+    private var ignoresSecrets: Bool {
+        get { defaults.object(forKey: "ignoresSecrets") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "ignoresSecrets"); applyRules() }
+    }
+
+    private var ignoresTransient: Bool {
+        get { defaults.object(forKey: "ignoresTransient") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "ignoresTransient"); applyRules() }
+    }
+
+    private func applyRules() {
+        monitor.ignoresSecrets = ignoresSecrets
+        monitor.ignoresTransient = ignoresTransient
+    }
 
     func applicationDidFinishLaunching(_ note: Notification) {
         // 环境变量只用于测试。测试目录用单独的密钥，别的程序无法借此让拾贴解开真实历史。
@@ -53,14 +67,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         shelf = ShelfController(model: model)
         monitor = ClipboardMonitor(pasteboard: pasteboard, store: model.store, onSaved: { [weak self] id, count in
             guard let self else { return }
-            if self.model.store.isSecretOnly(id) { self.clearPasteboardLater(ifStill: count) }
+            if self.model.store.isSecretOnly(id) { self.oneTimePaste.begin(ifStill: count) }
             if self.shelf.isVisible { self.model.reload() }
+        }, onSecretIgnored: { [weak self] count in
+            self?.oneTimePaste.begin(ifStill: count)
         }, onFailure: { [weak self] error in
             self?.model.notice = "有内容没能保存：\(error.localizedDescription)"
         }, onRecognized: { [weak self] in
             guard let self, self.shelf.isVisible else { return }
             self.model.reload()
         })
+        oneTimePaste = OneTimePaste(monitor: monitor) { [weak self] in self?.updateStatusIcon(holdsSecret: $0) }
+        monitor.onPasteboardChange = { [weak self] in self?.oneTimePaste.pasteboardChanged() }
+        applyRules()
         model.paste = { [weak self] in self?.paste($0, plain: $1) }
         model.copy = { [weak self] clip in
             if self?.putOnPasteboard(clip, plain: false) == true { self?.shelf.hide() }
@@ -88,7 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let content = plain ? snapshot.plainText.map(Snapshot.init(plainText:)) ?? snapshot : snapshot
             content.write(to: monitor.pasteboard, concealed: clip.isSensitive)
             monitor.ignoreCurrentContents()
-            if model.store.isSecretOnly(clip.id) { clearPasteboardLater(ifStill: monitor.pasteboard.changeCount) }
+            if model.store.isSecretOnly(clip.id) { oneTimePaste.begin(ifStill: monitor.pasteboard.changeCount) }
             try model.store.touch(clip.id)
             return true
         } catch {
@@ -114,15 +133,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// 密码留在系统剪贴板里，任何程序都能读到，所以两分钟后清掉。期间复制了别的就不动。
-    private func clearPasteboardLater(ifStill count: Int) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + clearDelay) { [weak self] in
-            guard let monitor = self?.monitor, monitor.pasteboard.changeCount == count else { return }
-            monitor.pasteboard.clearContents()
-            monitor.ignoreCurrentContents()
-        }
-    }
-
     private func purgeExpired() {
         model.attempt {
             if secretMinutes > 0 {
@@ -143,9 +153,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func installStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "square.stack.3d.down.right", accessibilityDescription: "拾贴")
+        updateStatusIcon(holdsSecret: false)
         statusItem.menu = NSMenu()
         statusItem.menu?.delegate = self
+    }
+
+    /// 剪贴板里有机密时显示锁，让人知道它只能粘贴一次。
+    private func updateStatusIcon(holdsSecret: Bool) {
+        let label = holdsSecret ? "拾贴：剪贴板里有机密，粘贴一次后清除" : "拾贴"
+        statusItem.button?.image = NSImage(systemSymbolName: holdsSecret ? "lock.fill" : "square.stack.3d.down.right", accessibilityDescription: label)
+        statusItem.button?.toolTip = label
     }
 
     /// 无 Dock 图标的应用也需要编辑菜单，搜索框里的 ⌘V、⌘A 才有效。
@@ -179,11 +196,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(withTitle: "保留历史", action: nil, keyEquivalent: "").submenu = retention
 
+        let rules = NSMenu()
+        add("忽略机密内容（不保存，只能粘贴一次）", to: rules, checked: ignoresSecrets) { $0.ignoresSecrets.toggle() }
+        add("忽略瞬时内容（其他应用的临时数据）", to: rules, checked: ignoresTransient) { $0.ignoresTransient.toggle() }
+        menu.addItem(withTitle: "规则", action: nil, keyEquivalent: "").submenu = rules
+
         let secrets = NSMenu()
         for (minutes, label) in [(10, "10 分钟后删除"), (60, "1 小时后删除"), (1440, "1 天后删除"), (0, "不自动删除")] {
             add(label, to: secrets, checked: minutes == secretMinutes) { $0.secretMinutes = minutes; $0.purgeExpired() }
         }
-        menu.addItem(withTitle: "密码和密钥", action: nil, keyEquivalent: "").submenu = secrets
+        menu.addItem(withTitle: "已保存的密码和密钥", action: nil, keyEquivalent: "").submenu = secrets
 
         let opensAtLogin = SMAppService.mainApp.status == .enabled
         add("登录时打开", to: menu, checked: opensAtLogin) { app in

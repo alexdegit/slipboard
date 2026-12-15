@@ -8,6 +8,8 @@ final class ClipboardMonitor {
     private let store: ClipStore
     /// 参数是条目 id 和当时的剪贴板计数。
     private let onSaved: (String, Int) -> Void
+    /// 检测到机密、因此没有保存。参数是当时的剪贴板计数。
+    private let onSecretIgnored: (Int) -> Void
     private let onFailure: (Error) -> Void
     private let onRecognized: () -> Void
     /// 密码管理器里复制的一律不记录，即使它没打保密标记。
@@ -19,15 +21,22 @@ final class ClipboardMonitor {
     private let work = DispatchQueue(label: "shitie.capture", qos: .utility)
     /// 识别较慢，单独排队，不能挡住后面的保存。
     private let recognition = DispatchQueue(label: "shitie.recognition", qos: .utility)
+    /// 本次运行中识别失败的图片，只在 recognition 队列上访问。
+    private var failedRecognition: Set<String> = []
     private var seen: Int
     private var timer: Timer?
     private var activity: NSObjectProtocol?
+    var onPasteboardChange: () -> Void = {}
     var isPaused = false
+    var ignoresSecrets = true
+    var ignoresTransient = true
 
-    init(pasteboard: NSPasteboard, store: ClipStore, onSaved: @escaping (String, Int) -> Void, onFailure: @escaping (Error) -> Void, onRecognized: @escaping () -> Void) {
+    init(pasteboard: NSPasteboard, store: ClipStore, onSaved: @escaping (String, Int) -> Void,
+         onSecretIgnored: @escaping (Int) -> Void, onFailure: @escaping (Error) -> Void, onRecognized: @escaping () -> Void) {
         self.pasteboard = pasteboard
         self.store = store
         self.onSaved = onSaved
+        self.onSecretIgnored = onSecretIgnored
         self.onFailure = onFailure
         self.onRecognized = onRecognized
         seen = pasteboard.changeCount
@@ -51,11 +60,17 @@ final class ClipboardMonitor {
         guard pasteboard.changeCount != seen else { return }
         seen = pasteboard.changeCount
         let count = seen
+        onPasteboardChange()
         let front = NSWorkspace.shared.frontmostApplication
         guard !isPaused, !Self.excludedApps.contains(front?.bundleIdentifier ?? ""),
-              let snapshot = Snapshot(pasteboard: pasteboard) else { return }
+              let snapshot = Snapshot(pasteboard: pasteboard, ignoringTransient: ignoresTransient) else { return }
         let app = SourceApp(id: front?.bundleIdentifier ?? "", name: front?.localizedName ?? "未知来源")
+        let ignoresSecrets = ignoresSecrets
         work.async { [self] in
+            if ignoresSecrets, snapshot.containsSecret {
+                DispatchQueue.main.async { self.onSecretIgnored(count) }
+                return
+            }
             do {
                 let id = try store.add(snapshot, from: app)
                 DispatchQueue.main.async { self.onSaved(id, count) }
@@ -69,12 +84,19 @@ final class ClipboardMonitor {
 
     /// 识别所有还没识别的图片，包括上次退出前没做完的。
     private func recognizePending() {
-        for id in store.imagesAwaitingRecognition() {
+        for id in store.imagesAwaitingRecognition() where !failedRecognition.contains(id) {
             do {
-                let text = try store.snapshot(id).imageData.flatMap(Self.recognizeText) ?? ""
+                guard let image = try store.snapshot(id).imageData, let text = Self.recognizeText(image) else {
+                    // 识别失败不等于没有密码：保持待识别，下次启动再试。
+                    failedRecognition.insert(id)
+                    continue
+                }
                 try store.setRecognizedText(text, for: id)
                 DispatchQueue.main.async(execute: onRecognized)
-            } catch { NSLog("拾贴：保存识别文字失败 \(error)") }
+            } catch {
+                failedRecognition.insert(id)
+                NSLog("拾贴：保存识别文字失败 \(error)")
+            }
         }
     }
 

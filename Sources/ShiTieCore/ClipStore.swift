@@ -161,7 +161,7 @@ public final class ClipStore {
                 let envelope = try readEnvelope(id)
                 let digest = vault.fingerprint(envelope.snapshot.digest)
                 guard !entries.contains(where: { $0.fingerprint == digest }) else { continue }
-                try index(id, envelope, fingerprint: digest, size: imageSize(envelope.snapshot))
+                try index(id, envelope.created, digest, Self.makeMeta(envelope, size: imageSize(envelope.snapshot)))
             } catch { NSLog("拾贴：一条内容无法恢复，已原样保留") }
         }
         for id in known.subtracting(onDisk) {
@@ -184,7 +184,7 @@ public final class ClipStore {
             let envelope = Envelope(created: Date(timeIntervalSince1970: row.created), app: row.app, snapshot: snapshot)
             let size = try writeContent(row.id, envelope)
             guard try readEnvelope(row.id).snapshot == snapshot else { throw StoreError(description: "迁移核对失败，旧历史保持原样") }
-            try index(row.id, envelope, fingerprint: vault.fingerprint(snapshot.digest), size: size)
+            try index(row.id, envelope.created, vault.fingerprint(snapshot.digest), Self.makeMeta(envelope, size: size))
         }
         for board in try legacy.query("SELECT id, name, color FROM boards", map: { ($0.int(0), $0.text(1), $0.int(2)) }) {
             try db.run("INSERT OR IGNORE INTO boards VALUES(?,?,?)", [.int(board.0), .blob(sealName(board.1)), .int(board.2)])
@@ -224,8 +224,8 @@ public final class ClipStore {
         do {
             try FileManager.default.createDirectory(at: folder(id), withIntermediateDirectories: true)
             if snapshot.kind == .file { backUp(snapshot.fileURLs, into: folder(id)) }
-            let size = try writeContent(id, envelope)
-            try queue.sync { try index(id, envelope, fingerprint: fingerprint, size: size) }
+            let meta = Self.makeMeta(envelope, size: try writeContent(id, envelope))
+            try queue.sync { try index(id, envelope.created, fingerprint, meta) }
         } catch {
             try? FileManager.default.removeItem(at: folder(id))
             throw error
@@ -251,7 +251,8 @@ public final class ClipStore {
         return size
     }
 
-    private func index(_ id: String, _ envelope: Envelope, fingerprint: String, size: (Int, Int)) throws {
+    /// 含敏感内容识别，长文本较慢，`add` 在锁外调用。
+    private static func makeMeta(_ envelope: Envelope, size: (Int, Int)) -> Meta {
         let snapshot = envelope.snapshot, kind = snapshot.kind
         var body = "", count = 0
         var scan: SecretScan?
@@ -269,15 +270,18 @@ public final class ClipStore {
         }
         let isSensitive = scan?.found ?? false
         let visible = scan?.redacted ?? body
-        let meta = Meta(
+        return Meta(
             kind: kind, app: envelope.app, excerpt: String(visible.prefix(600)),
             search: "\(visible)\n\(envelope.app.name)\n\(kind.label)\(isSensitive ? "\n敏感" : "")",
             count: count, width: size.0, height: size.1, isSensitive: isSensitive,
             isSecretOnly: scan?.isSecretOnly ?? false, needsRecognition: kind == .image)
+    }
+
+    private func index(_ id: String, _ created: Date, _ fingerprint: String, _ meta: Meta) throws {
         try db.run("INSERT INTO clips VALUES(?,?,?,?)", [
-            .text(id), .real(envelope.created.timeIntervalSince1970), .text(fingerprint), .blob(try sealMeta(meta, id)),
+            .text(id), .real(created.timeIntervalSince1970), .text(fingerprint), .blob(try sealMeta(meta, id)),
         ])
-        place(Entry(id: id, created: envelope.created, fingerprint: fingerprint, meta: meta, haystack: Self.searchable(meta.search)))
+        place(Entry(id: id, created: created, fingerprint: fingerprint, meta: meta, haystack: Self.searchable(meta.search)))
     }
 
     private func place(_ entry: Entry) {
@@ -346,12 +350,12 @@ public final class ClipStore {
 
     /// 记下图片里识别出的文字，供搜索。
     public func setRecognizedText(_ text: String, for id: String) throws {
+        let scan = SecretScan(text)
         try queue.sync {
             guard let i = entries.firstIndex(where: { $0.id == id }) else { return }
             var entry = entries[i]
             entry.meta.needsRecognition = false
             // 截图里的密钥同样不进搜索文字。
-            let scan = SecretScan(text)
             if !text.isEmpty { entry.meta.search += "\n" + scan.redacted }
             // 遮住图片，但不当作“纯密码”自动删除：截图里通常还有别的内容。
             if scan.found {

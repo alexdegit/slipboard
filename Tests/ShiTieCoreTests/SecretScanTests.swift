@@ -40,6 +40,22 @@ final class SecretScanTests: XCTestCase {
         XCTAssertTrue(SecretScan("postgres://me:s3cret@db.local/app").redacted.hasPrefix("postgres://me:••••••••"))
     }
 
+    func testRedactsThroughEscapedAndChineseQuotes() {
+        for s in ["{\"password\":\"abc123\\\" TAIL\"}", "{\"password\":\"abc123x\\\\\\\" TAIL\",\"b\":1}", "密码：“abcd1234 TAIL”"] {
+            XCTAssertTrue(SecretScan(s).found, s)
+            XCTAssertFalse(SecretScan(s).redacted.contains("TAIL"), SecretScan(s).redacted)
+        }
+        XCTAssertEqual(SecretScan("{\"password\":\"abc1234\",\"user\":\"bob\"}").redacted, "{\"password\":\"••••••••\",\"user\":\"bob\"}")
+    }
+
+    func testHostileTextDoesNotStall() {
+        for unit in ["password=", "\"token\":\"a1b2c3d4", "eyJaaaaaaaaaa-", "a.", "a://b:", "SG.aaaaaaaaaaaaaaaaa"] {
+            let start = Date()
+            _ = SecretScan(String(repeating: unit, count: 1_000_000 / unit.count))
+            XCTAssertLessThan(Date().timeIntervalSince(start), 5, unit)
+        }
+    }
+
     func testOneLineConfigIsNotSecretOnly() {
         XCTAssertFalse(SecretScan("password=abc123;" + String(repeating: "x=y;", count: 50)).isSecretOnly)
     }
