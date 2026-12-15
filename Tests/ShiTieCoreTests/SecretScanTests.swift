@@ -61,6 +61,34 @@ final class SecretScanTests: XCTestCase {
         }
     }
 
+    func testSecretAfterHugeRunIsStillFound() {
+        let jwt = "ey" + "JhbGciOiJIUzI1NiJ9.ey" + "JzdWIiOiIxMjM0In0.TAIL"
+        for run in ["a", "a-", "a://b:", "a://b:" + String(repeating: "c", count: 900), "eyJaaaaaaaaaa-", "1 ", "密码"] {
+            let filler = String(repeating: run, count: 1_000_000 / run.count)
+            for secret in [" " + jwt, "\npassword=abc123TAIL", " postgres://me:abcTAIL@db/app"] {
+                let scan = SecretScan(filler + secret)
+                XCTAssertTrue(scan.found, run.prefix(20) + secret)
+                XCTAssertFalse(scan.redacted.contains("TAIL"), run.prefix(20) + secret)
+            }
+        }
+        XCTAssertTrue(SecretScan("a://b:" + String(repeating: "c", count: 1_000_000) + "@h").found)
+    }
+
+    func testTokensAfterHyphen() {
+        let segment = String(repeating: "aB3d", count: 6)
+        for s in ["x-ey" + "J\(segment).ey" + "J\(segment).TAIL", "x-S" + "G.\(segment).\(segment)TAIL"] {
+            XCTAssertTrue(SecretScan(s).found)
+            XCTAssertFalse(SecretScan(s).redacted.contains("TAIL"))
+        }
+    }
+
+    func testWholePrivateKeyIsMasked() {
+        let key = "-----BEGIN RSA PRIVATE" + " KEY-----\n" + String(repeating: "TAIL+/ab\n", count: 40_000) + "-----END RSA PRIVATE" + " KEY-----"
+        let scan = SecretScan("前文\n" + key + "\n后文")
+        XCTAssertEqual(scan.redacted, "前文\n••••••••后文")
+        XCTAssertTrue(SecretScan(key).isSecretOnly)
+    }
+
     func testHostileTextDoesNotStall() {
         for unit in ["password=", "\"token\":\"a1b2c3d4", "eyJaaaaaaaaaa-", "a.", "a://b:", "SG.aaaaaaaaaaaaaaaaa",
                      "密码：“abcd ", "token=\\\"a1b2c3d4 ", ".eyJaaaaaaaaa"] {

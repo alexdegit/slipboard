@@ -33,7 +33,6 @@ public struct SecretScan: Equatable {
 
     /// 整段匹配即为秘密。
     private static let tokens = [
-        regex("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?(-----END [A-Z ]*PRIVATE KEY-----|\\z)"),
         regex("\\b(sk|pk|rk)[-_](live|test|ant|proj|or|svcacct)?[-_A-Za-z0-9]{20,}"),
         regex("\\b(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{18,})"),
         regex("\\b(AKIA|ASIA)[A-Z0-9]{16}\\b"),
@@ -41,9 +40,16 @@ public struct SecretScan: Equatable {
         regex("\\b(LTAI|AKID)[A-Za-z0-9]{12,40}\\b"),
         regex("\\bxox[abeprs]-[A-Za-z0-9-]{10,}"),
         regex("\\b(npm_|hf_|dop_v1_|shpat_|r8_)[A-Za-z0-9]{20,}"),
-        regex("(?<![A-Za-z0-9_-])SG\\.[A-Za-z0-9_-]{16,}+\\.[A-Za-z0-9_-]{16,}"),
         regex("\\b[0-9]{8,10}:[A-Za-z0-9_-]{35}\\b"),
-        regex("(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}+\\.eyJ[A-Za-z0-9_-]{8,}+\\.[A-Za-z0-9_-]*"),
+    ]
+
+    private static let privateKey = regex("-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----")
+
+    /// 多段令牌（JWT、SendGrid）。后半段写成可选、匹配到第 1 组才算数：
+    /// 这样每次都会吃掉整段，不会在重复的开头上反复重试。
+    private static let segmented = [
+        regex("(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_-]{8,}+(\\.eyJ[A-Za-z0-9_-]{8,}+\\.[A-Za-z0-9_-]*+)?+"),
+        regex("(?<![A-Za-z0-9_])SG\\.[A-Za-z0-9_-]{16,}+(\\.[A-Za-z0-9_-]{16,}+)?+"),
     ]
 
     /// 第 1 个捕获组是秘密，前面的是说明文字。
@@ -52,19 +58,32 @@ public struct SecretScan: Equatable {
         regex("(?:password|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)[\"']?\\s*(?:[:=：]|\\bis\\b)\\s*[\"']?((?=[^\\s\"'(){}<>,;]{0,256}[0-9]|[^\\s\"'(){}<>,;]{256})[^\\s\"'(){}<>,;]{6,})", .caseInsensitive),
         regex("(?:密码|口令|密钥|秘钥|验证码)\\s*(?:[:=：]|是|为)\\s*[\"'“]?([\\x21-\\x7e]{4,})"),
         regex("\\bbearer\\s+([A-Za-z0-9._~+/-]{20,}=*)", .caseInsensitive),
-        regex("\\b[a-z][a-z0-9+.-]{0,30}://[^\\s/:@]*:([^\\s/]+)@", .caseInsensitive),
+        regex("\\b[a-z][a-z0-9+.-]{0,30}://[^\\s/:@]*+:(@?[^\\s/@]++)@", .caseInsensitive),
     ]
 
     private static let digitRuns = regex("(?<![\\dA-Za-z.])\\d(?:[ -]?\\d){12,18}[Xx]?(?![\\dA-Za-z])")
 
     private static func ranges(in text: String) -> [NSRange] {
         let ns = text as NSString, all = NSRange(location: 0, length: ns.length)
-        var found = tokens.flatMap { $0.matches(in: text, range: all).map(\.range) }
-        found += labelled.flatMap { $0.matches(in: text, range: all).map { $0.range(at: 1) } }
-        found += digitRuns.matches(in: text, range: all).map(\.range).filter {
+        var found: [NSRange] = []
+        // 匹配引擎遇到极端文本会中途放弃，此时不能当作“没有机密”，整段都按机密处理。
+        var aborted = false
+        func search(_ regex: NSRegularExpression, group: Int = 0) -> [NSRange] {
+            var ranges: [NSRange] = []
+            regex.enumerateMatches(in: text, options: .reportCompletion, range: all) { match, flags, _ in
+                if let range = match?.range(at: group), range.location != NSNotFound { ranges.append(range) }
+                if flags.contains(.internalError) { aborted = true }
+            }
+            return ranges
+        }
+        found += tokens.flatMap { search($0) }
+        found += (segmented + labelled).flatMap { search($0, group: 1) }
+        found += privateKeys(search(privateKey), in: ns)
+        found += search(digitRuns).filter {
             let digits = ns.substring(with: $0).filter { $0 != " " && $0 != "-" }
             return isBankCard(digits) || isChineseID(digits)
         }
+        if aborted { return [all] }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if found.isEmpty, looksLikePassword(trimmed) || looksLikeRandomKey(trimmed) || looksLikeSeedPhrase(trimmed) {
             return [all]
@@ -74,10 +93,23 @@ public struct SecretScan: Equatable {
 
     private static let closingQuotes = ["\"": "\"", "'": "'", "“": "”"]
 
+    /// 从私钥开头一直到结尾标记那一行；没有结尾标记就到全文末尾。
+    private static func privateKeys(_ headers: [NSRange], in text: NSString) -> [NSRange] {
+        var keys: [NSRange] = []
+        for header in headers where header.location >= keys.last.map(NSMaxRange) ?? 0 {
+            let start = NSMaxRange(header)
+            let footer = text.range(of: "-----END ", range: NSRange(location: start, length: text.length - start))
+            let end = footer.location == NSNotFound ? text.length : NSMaxRange(text.lineRange(for: footer))
+            keys.append(NSRange(location: header.location, length: end - header.location))
+        }
+        return keys
+    }
+
     /// 值里可能有识别规则没覆盖的字符，只遮一半等于泄露。带引号的遮到配对引号
     /// （没有配对就遮到行尾），否则遮到空白。已遮住的部分不会再查，所以总耗时与文本长度成正比。
     private static func extended(_ range: NSRange, in text: NSString) -> NSRange {
         let end = NSMaxRange(range), limit = text.length
+        if end == limit || text.character(at: end - 1) == 10 { return range }
         func upTo(_ position: Int) -> NSRange { NSRange(location: range.location, length: position - range.location) }
 
         if range.location > 0,
