@@ -6,7 +6,15 @@ import Vision
 final class ClipboardMonitor {
     let pasteboard: NSPasteboard
     private let store: ClipStore
-    private let onChange: () -> Void
+    /// 参数是条目 id 和当时的剪贴板计数。
+    private let onSaved: (String, Int) -> Void
+    private let onFailure: (Error) -> Void
+    /// 密码管理器里复制的一律不记录，即使它没打保密标记。
+    private static let excludedApps: Set<String> = [
+        "com.apple.Passwords", "com.apple.keychainaccess", "com.bitwarden.desktop", "com.1password.1password",
+        "com.agilebits.onepassword7", "com.dashlane.dashlanephonefinal", "com.lastpass.LastPass",
+        "org.keepassxc.keepassxc", "com.markmcguill.strongbox.mac", "in.sinew.Enpass-Desktop", "me.proton.pass.electron",
+    ]
     private let work = DispatchQueue(label: "shitie.capture", qos: .utility)
     /// 识别较慢，单独排队，不能挡住后面的保存。
     private let recognition = DispatchQueue(label: "shitie.recognition", qos: .utility)
@@ -15,10 +23,11 @@ final class ClipboardMonitor {
     private var activity: NSObjectProtocol?
     var isPaused = false
 
-    init(pasteboard: NSPasteboard, store: ClipStore, onChange: @escaping () -> Void) {
+    init(pasteboard: NSPasteboard, store: ClipStore, onSaved: @escaping (String, Int) -> Void, onFailure: @escaping (Error) -> Void) {
         self.pasteboard = pasteboard
         self.store = store
-        self.onChange = onChange
+        self.onSaved = onSaved
+        self.onFailure = onFailure
         seen = pasteboard.changeCount
     }
 
@@ -30,6 +39,7 @@ final class ClipboardMonitor {
         timer.tolerance = 0.1
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+        recognition.async { self.recognizePending() }
     }
 
     /// 我们自己写入剪贴板后调用，避免把它当成新的复制。
@@ -38,24 +48,31 @@ final class ClipboardMonitor {
     private func poll() {
         guard pasteboard.changeCount != seen else { return }
         seen = pasteboard.changeCount
-        guard !isPaused, let snapshot = Snapshot(pasteboard: pasteboard) else { return }
+        let count = seen
         let front = NSWorkspace.shared.frontmostApplication
+        guard !isPaused, !Self.excludedApps.contains(front?.bundleIdentifier ?? ""),
+              let snapshot = Snapshot(pasteboard: pasteboard) else { return }
         let app = SourceApp(id: front?.bundleIdentifier ?? "", name: front?.localizedName ?? "未知来源")
         work.async { [self] in
             do {
                 let id = try store.add(snapshot, from: app)
-                DispatchQueue.main.async(execute: onChange)
-                guard snapshot.kind == .image, let data = snapshot.imageData else { return }
-                recognition.async { self.makeSearchable(id, data) }
+                DispatchQueue.main.async { self.onSaved(id, count) }
+                if snapshot.kind == .image { recognition.async { self.recognizePending() } }
             } catch {
                 NSLog("拾贴：保存失败 \(error)")
+                DispatchQueue.main.async { self.onFailure(error) }
             }
         }
     }
 
-    private func makeSearchable(_ id: String, _ image: Data) {
-        guard let text = Self.recognizeText(image), !text.isEmpty else { return }
-        do { try store.addSearchText(text, to: id) } catch { NSLog("拾贴：保存识别文字失败 \(error)") }
+    /// 识别所有还没识别的图片，包括上次退出前没做完的。
+    private func recognizePending() {
+        for id in store.imagesAwaitingRecognition() {
+            do {
+                let text = try store.snapshot(id).imageData.flatMap(Self.recognizeText) ?? ""
+                try store.setRecognizedText(text, for: id)
+            } catch { NSLog("拾贴：保存识别文字失败 \(error)") }
+        }
     }
 
     /// 本机识别图片里的文字，供搜索使用。

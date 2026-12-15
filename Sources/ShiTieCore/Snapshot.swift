@@ -34,14 +34,20 @@ public struct Snapshot: Codable, Equatable {
         if items.isEmpty { return nil }
     }
 
+    /// `concealed`：标记为保密（其他剪贴板工具会跳过），且不经通用剪贴板同步到别的设备。
     @discardableResult
-    public func write(to pasteboard: NSPasteboard) -> Bool {
-        pasteboard.clearContents()
+    public func write(to pasteboard: NSPasteboard, concealed: Bool = false) -> Bool {
+        if concealed { pasteboard.prepareForNewContents(with: .currentHostOnly) } else { pasteboard.clearContents() }
         return pasteboard.writeObjects(items.map { representations in
             let item = NSPasteboardItem()
             for r in representations { item.setData(r.data, forType: .init(r.type)) }
+            if concealed { item.setData(Data(), forType: .init("org.nspasteboard.ConcealedType")) }
             return item
         })
+    }
+
+    public init(plainText: String) {
+        items = [[Representation(type: NSPasteboard.PasteboardType.string.rawValue, data: Data(plainText.utf8))]]
     }
 
     public func data(_ type: NSPasteboard.PasteboardType) -> Data? {
@@ -114,7 +120,7 @@ public struct Snapshot: Codable, Equatable {
     }
 
     /// 只对用户可见的内容取指纹，忽略浏览器每次都会变的内部标记，这样重复复制才能合并。
-    public var fingerprint: String {
+    var digest: Data {
         let visible: Set<String> = Set([
             NSPasteboard.PasteboardType.string, .rtf, .rtfd, .html, .png, .tiff, .fileURL,
         ].map(\.rawValue))
@@ -125,6 +131,6 @@ public struct Snapshot: Codable, Equatable {
             hash.update(data: Data("\(r.type):\(r.data.count):".utf8))
             hash.update(data: r.data)
         }
-        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+        return Data(hash.finalize())
     }
 }

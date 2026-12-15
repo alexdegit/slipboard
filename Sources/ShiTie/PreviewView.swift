@@ -28,6 +28,7 @@ private struct PreviewContent: View {
     let store: ClipStore
     @State private var snapshot: Snapshot?
     @State private var error: String?
+    @State private var isRevealed = false
 
     var body: some View {
         Group {
@@ -59,6 +60,11 @@ private struct PreviewContent: View {
                 }
             }
         case .color: Theme.color(hex: clip.excerpt)
+        case _ where clip.isSensitive && !isRevealed:
+            VStack(spacing: 0) {
+                TextPreview(rich: nil, plain: SecretScan(snapshot.plainText ?? "").redacted)
+                Button("显示原文") { isRevealed = true }.padding(12)
+            }
         default: TextPreview(rich: snapshot.richText, plain: snapshot.plainText ?? clip.excerpt)
         }
     }

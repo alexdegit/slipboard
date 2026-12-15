@@ -37,7 +37,7 @@ final class ShelfModel: ObservableObject {
     func reload() {
         attempt {
             boards = try store.boards()
-            clips = try store.clips(matching: query, in: boardID, limit: limit)
+            clips = store.clips(matching: query, in: boardID, limit: limit)
         }
         if selected == nil { selectedID = clips.first?.id }
     }
@@ -68,7 +68,7 @@ final class ShelfModel: ObservableObject {
 
     func toggle(_ clip: Clip, in board: Board) {
         attempt {
-            let isMember = try store.boardIDs(containing: clip.id).contains(board.id)
+            let isMember = store.boardIDs(containing: clip.id).contains(board.id)
             try store.setMembership(clip.id, board: board.id, !isMember)
         }
         reload()

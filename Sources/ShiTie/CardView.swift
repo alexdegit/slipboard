@@ -33,7 +33,7 @@ struct CardView: View {
         .animation(.easeOut(duration: 0.12), value: isSelected)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(clip.kind.label)，来自\(clip.appName)，\(clip.excerpt.prefix(80))")
+        .accessibilityLabel("\(clip.isSensitive ? "敏感" : "")\(clip.kind.label)，来自\(clip.appName)，\(clip.excerpt.prefix(80))")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 
@@ -41,7 +41,10 @@ struct CardView: View {
         HStack(spacing: 8) {
             Image(nsImage: Theme.icon(for: clip.appID)).resizable().frame(width: 26, height: 26)
             VStack(alignment: .leading, spacing: 1) {
-                Text(clip.kind.label).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.spine(clip.kind))
+                HStack(spacing: 4) {
+                    Text(clip.kind.label)
+                    if clip.isSensitive { Image(systemName: "lock.fill").font(.system(size: 10)).help("含密码或密钥，已打码") }
+                }.font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.spine(clip.kind))
                 TimelineView(.periodic(from: .now, by: 20)) { context in
                     Text(Self.age(clip.created, now: context.date)).font(.system(size: 11)).foregroundStyle(.secondary)
                 }
@@ -64,7 +67,7 @@ struct CardView: View {
                 Text(clip.excerpt.uppercased()).font(.system(size: 15, weight: .medium, design: .monospaced))
                     .padding(.horizontal, 8).padding(.vertical, 4).background(.regularMaterial, in: Capsule()))
         case .image:
-            Thumbnail(url: store.thumbnailURL(clip.id)).frame(maxWidth: .infinity, maxHeight: .infinity)
+            Thumbnail(id: clip.id, store: store).frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.primary.opacity(0.04))
         case .file:
             FileContent(paths: clip.excerpt.components(separatedBy: "\n"), count: clip.count)
@@ -129,14 +132,15 @@ struct FoldShape: Shape {
 }
 
 struct Thumbnail: View {
-    let url: URL
+    let id: String
+    let store: ClipStore
     @State private var image: NSImage?
     var body: some View {
         Group {
             if let image { Image(nsImage: image).resizable().scaledToFit() } else { Color.clear }
         }
-        .task(id: url) {
-            let data = await Task.detached { try? Data(contentsOf: url) }.value
+        .task(id: id) {
+            let data = await Task.detached { [store, id] in store.thumbnail(id) }.value
             image = data.flatMap(NSImage.init(data:))
         }
     }

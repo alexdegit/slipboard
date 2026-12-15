@@ -1,0 +1,128 @@
+import Foundation
+
+/// 识别密码、API key、私钥、银行卡号、身份证号等。只能识别常见形式，不保证全部命中。
+public struct SecretScan: Equatable {
+    /// 打码后的文字。
+    public let redacted: String
+    public let found: Bool
+    /// 除了秘密几乎没有别的文字。便条、文章里夹着密码则为 false，这种不应自动删除。
+    public let isSecretOnly: Bool
+
+    static let scanLimit = 200_000
+    static let otherTextLimit = 24
+
+    public init(_ text: String) {
+        let head = String(text.prefix(Self.scanLimit))
+        let ranges = Self.ranges(in: head)
+        found = !ranges.isEmpty
+        isSecretOnly = found && text.utf16.count - ranges.reduce(0) { $0 + $1.length } <= Self.otherTextLimit
+        let result = NSMutableString(string: head)
+        for range in ranges.sorted(by: { $0.location > $1.location }) {
+            result.replaceCharacters(in: range, with: "••••••••")
+        }
+        redacted = (result as String) + text.dropFirst(Self.scanLimit)
+    }
+
+    private static func regex(_ pattern: String, _ options: NSRegularExpression.Options = []) -> NSRegularExpression {
+        try! NSRegularExpression(pattern: pattern, options: options)
+    }
+
+    /// 整段匹配即为秘密。
+    private static let tokens = [
+        regex("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?(-----END [A-Z ]*PRIVATE KEY-----|\\z)"),
+        regex("\\b(sk|pk|rk)[-_](live|test|ant|proj|or|svcacct)?[-_A-Za-z0-9]{20,}"),
+        regex("\\b(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{18,})"),
+        regex("\\b(AKIA|ASIA)[A-Z0-9]{16}\\b"),
+        regex("\\bAIza[A-Za-z0-9_-]{35}"),
+        regex("\\b(LTAI|AKID)[A-Za-z0-9]{12,40}\\b"),
+        regex("\\bxox[abeprs]-[A-Za-z0-9-]{10,}"),
+        regex("\\b(npm_|hf_|dop_v1_|shpat_|r8_)[A-Za-z0-9]{20,}"),
+        regex("\\bSG\\.[A-Za-z0-9_-]{16,}\\.[A-Za-z0-9_-]{16,}"),
+        regex("\\b[0-9]{8,10}:[A-Za-z0-9_-]{35}\\b"),
+        regex("\\beyJ[A-Za-z0-9_-]{8,}\\.eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]*"),
+    ]
+
+    /// 第 1 个捕获组是秘密，前面的是说明文字。
+    private static let labelled = [
+        // 英文代码里 `password: string` 之类很常见，所以要求值里含数字。
+        regex("(?:password|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)[\"']?\\s*(?:[:=：]|\\bis\\b)\\s*[\"']?((?=[^\\s\"'(){}<>,;]*[0-9])[^\\s\"'(){}<>,;]{6,})", .caseInsensitive),
+        regex("(?:密码|口令|密钥|秘钥|验证码)\\s*(?:[:=：]|是|为)\\s*[\"'“]?([\\x21-\\x7e]{4,})"),
+        regex("\\bbearer\\s+([A-Za-z0-9._~+/-]{20,}=*)", .caseInsensitive),
+        regex("\\b[a-z][a-z0-9+.-]*://[^\\s/:@]+:([^\\s/@]+)@", .caseInsensitive),
+    ]
+
+    private static let digitRuns = regex("(?<![\\dA-Za-z.])\\d(?:[ -]?\\d){12,18}[Xx]?(?![\\dA-Za-z])")
+
+    private static func ranges(in text: String) -> [NSRange] {
+        let ns = text as NSString, all = NSRange(location: 0, length: ns.length)
+        var found = tokens.flatMap { $0.matches(in: text, range: all).map(\.range) }
+        found += labelled.flatMap { $0.matches(in: text, range: all).map { $0.range(at: 1) } }
+        found += digitRuns.matches(in: text, range: all).map(\.range).filter {
+            let digits = ns.substring(with: $0).filter { $0 != " " && $0 != "-" }
+            return isBankCard(digits) || isChineseID(digits)
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if found.isEmpty, looksLikePassword(trimmed) || looksLikeRandomKey(trimmed) || looksLikeSeedPhrase(trimmed) {
+            return [all]
+        }
+        // 合并重叠，否则依次替换时位置会错。
+        return found.sorted { $0.location < $1.location }.reduce(into: []) { merged, range in
+            if let last = merged.last, NSMaxRange(last) > range.location {
+                merged[merged.count - 1] = NSUnionRange(last, range)
+            } else { merged.append(range) }
+        }
+    }
+
+    static func isBankCard(_ s: String) -> Bool {
+        guard (15...19).contains(s.count), let first = s.first, "23456".contains(first), s.allSatisfy(\.isNumber),
+              Set(s).count > 1 else { return false }
+        let sum = s.reversed().enumerated().reduce(0) { sum, item in
+            let digit = item.element.wholeNumberValue! * (item.offset % 2 == 1 ? 2 : 1)
+            return sum + (digit > 9 ? digit - 9 : digit)
+        }
+        return sum % 10 == 0
+    }
+
+    static func isChineseID(_ s: String) -> Bool {
+        let body = s.prefix(17).compactMap(\.wholeNumberValue)
+        guard s.count == 18, body.count == 17, let month = Int(s.dropFirst(10).prefix(2)), (1...12).contains(month) else { return false }
+        let weights = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2]
+        return Array("10X98765432")[zip(body, weights).map(*).reduce(0, +) % 11] == Character(s.suffix(1).uppercased())
+    }
+
+    private static func has(_ s: String, _ range: ClosedRange<Character>) -> Int { s.filter(range.contains).count }
+
+    /// 单独复制的一串字符，大小写、数字、符号俱全。
+    static func looksLikePassword(_ s: String) -> Bool {
+        (8...64).contains(s.count) && s.allSatisfy { ("!"..."~").contains($0) } && !s.contains("://")
+            && !s.contains { "()[]{}<>;,'\"`/\\".contains($0) }
+            && has(s, "a"..."z") > 0 && has(s, "A"..."Z") > 0 && has(s, "0"..."9") > 0
+            && s.contains { "!@#$%^&*+=?~|".contains($0) }
+            && s.range(of: "^[^@]+@[^@]+\\.[A-Za-z]{2,}$", options: .regularExpression) == nil
+    }
+
+    /// 没有固定前缀的随机密钥。纯小写十六进制不算，避免误伤 git 提交号和 UUID。
+    static func looksLikeRandomKey(_ s: String) -> Bool {
+        guard (24...200).contains(s.count), s.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "_-+=".contains($0)) }),
+              has(s, "a"..."z") >= 3, has(s, "A"..."Z") >= 3, has(s, "0"..."9") >= 3 else { return false }
+        func group(_ c: Character) -> Int { c.isNumber ? 0 : c.isUppercase ? 1 : c.isLowercase ? 2 : 3 }
+        let switches = zip(s, s.dropFirst()).filter { group($0) != group($1) }.count
+        return Double(switches) / Double(s.count) > 0.4
+    }
+
+    /// 钱包助记词：恰好 12 或 24 个小写英文单词。
+    static func looksLikeSeedPhrase(_ s: String) -> Bool {
+        let words = s.split(separator: " ")
+        return (words.count == 12 || words.count == 24)
+            && words.allSatisfy { (3...8).contains($0.count) && $0.allSatisfy { ("a"..."z").contains($0) } }
+    }
+
+    /// 这些文件不做备份，免得原文件删了我们还留着一份。
+    static func isSensitiveFile(_ url: URL) -> Bool {
+        let name = url.lastPathComponent.lowercased()
+        return name.hasPrefix(".env") || name.hasPrefix("id_rsa") || name.hasPrefix("id_ed25519") || name.hasPrefix("id_ecdsa")
+            || [".npmrc", ".netrc", ".pgpass", "credentials", "credentials.json"].contains(name)
+            || ["pem", "key", "p8", "p12", "pfx", "jks", "keystore", "kdbx", "keychain", "keychain-db", "ovpn", "mobileprovision"]
+                .contains(url.pathExtension.lowercased())
+    }
+}

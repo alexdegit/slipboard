@@ -1,6 +1,6 @@
 import Foundation
 
-public enum ClipKind: String, CaseIterable {
+public enum ClipKind: String, Codable, CaseIterable {
     case text, link, image, file, color, other
 
     public var label: String {
@@ -18,6 +18,8 @@ public enum ClipKind: String, CaseIterable {
 public struct Clip: Identifiable, Equatable {
     public let id: String
     public var created: Date
+    /// 含密码、密钥等，`excerpt` 已打码。
+    public let isSensitive: Bool
     public let kind: ClipKind
     public let appID: String
     public let appName: String
@@ -35,7 +37,7 @@ public struct Board: Identifiable, Equatable {
     public let colorIndex: Int
 }
 
-public struct SourceApp {
+public struct SourceApp: Codable, Equatable {
     public let id: String
     public let name: String
     public init(id: String, name: String) { self.id = id; self.name = name }

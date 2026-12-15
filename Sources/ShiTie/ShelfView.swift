@@ -100,7 +100,7 @@ struct ShelfView: View {
         Button("复制") { model.copy(clip) }
         Button("预览") { model.selectedID = clip.id; model.previewing = true }
         if !model.boards.isEmpty {
-            let current = (try? model.store.boardIDs(containing: clip.id)) ?? []
+            let current = model.store.boardIDs(containing: clip.id)
             Menu("分组") {
                 ForEach(model.boards) { board in
                     Toggle(board.name, isOn: Binding(get: { current.contains(board.id) }, set: { _ in model.toggle(clip, in: board) }))

@@ -22,15 +22,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         set { defaults.set(newValue, forKey: "retentionDays") }
     }
 
+    /// 单独复制的密码、密钥保留多少分钟，0 表示不自动删除。
+    private var secretMinutes: Int {
+        get { defaults.object(forKey: "secretMinutes") as? Int ?? 60 }
+        set { defaults.set(newValue, forKey: "secretMinutes") }
+    }
+
+    private let clearDelay: TimeInterval = 120
+
     func applicationDidFinishLaunching(_ note: Notification) {
-        // 两个环境变量只用于测试：换数据目录、换一个不影响用户的剪贴板。
+        // 环境变量只用于测试。测试目录用单独的密钥，别的程序无法借此让拾贴解开真实历史。
         let environment = ProcessInfo.processInfo.environment
-        let root = environment["SHITIE_HOME"].map { URL(filePath: $0) }
-            ?? URL.applicationSupportDirectory.appending(path: "ShiTie")
-        let pasteboard = environment["SHITIE_PASTEBOARD"].map { NSPasteboard(name: .init($0)) } ?? .general
+        let testRoot = environment["SHITIE_HOME"].map { URL(filePath: $0) }
+        let root = testRoot ?? URL.applicationSupportDirectory.appending(path: "ShiTie")
+        let pasteboard = testRoot == nil ? .general : NSPasteboard(name: .init(environment["SHITIE_PASTEBOARD"] ?? "shitie.test"))
 
         do {
-            model = ShelfModel(store: try ClipStore(root: root))
+            let vault = try KeyStore.vault(account: testRoot == nil ? "history" : "test",
+                                           allowCreate: !ClipStore.hasEncryptedHistory(at: root))
+            model = ShelfModel(store: try ClipStore(root: root, vault: vault))
+        } catch let error as StoreError where error == .alreadyOpen {
+            return NSApp.terminate(nil)
         } catch {
             let alert = NSAlert()
             alert.messageText = "拾贴无法打开历史记录"
@@ -39,10 +51,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return NSApp.terminate(nil)
         }
         shelf = ShelfController(model: model)
-        monitor = ClipboardMonitor(pasteboard: pasteboard, store: model.store) { [weak self] in
-            guard let self, self.shelf.isVisible else { return }
-            self.model.reload()
-        }
+        monitor = ClipboardMonitor(pasteboard: pasteboard, store: model.store, onSaved: { [weak self] id, count in
+            guard let self else { return }
+            if self.model.store.isSecretOnly(id) { self.clearPasteboardLater(ifStill: count) }
+            if self.shelf.isVisible { self.model.reload() }
+        }, onFailure: { [weak self] error in
+            self?.model.notice = "有内容没能保存：\(error.localizedDescription)"
+        })
         model.paste = { [weak self] in self?.paste($0, plain: $1) }
         model.copy = { [weak self] clip in
             if self?.putOnPasteboard(clip, plain: false) == true { self?.shelf.hide() }
@@ -52,7 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hotKey = HotKey { [weak self] in self?.shelf.toggle() }
         registerShortcut()
         purgeExpired()
-        Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in self?.purgeExpired() }
+        Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.purgeExpired() }
         monitor.start()
         if environment["SHITIE_SHOW"] != nil { shelf.show() }
     }
@@ -67,13 +82,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func putOnPasteboard(_ clip: Clip, plain: Bool) -> Bool {
         do {
             let snapshot = try model.store.snapshot(clip.id)
-            if plain, let text = snapshot.plainText {
-                monitor.pasteboard.clearContents()
-                monitor.pasteboard.setString(text, forType: .string)
-            } else {
-                snapshot.write(to: monitor.pasteboard)
-            }
+            let content = plain ? snapshot.plainText.map(Snapshot.init(plainText:)) ?? snapshot : snapshot
+            content.write(to: monitor.pasteboard, concealed: clip.isSensitive)
             monitor.ignoreCurrentContents()
+            if model.store.isSecretOnly(clip.id) { clearPasteboardLater(ifStill: monitor.pasteboard.changeCount) }
             try model.store.touch(clip.id)
             return true
         } catch {
@@ -99,9 +111,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// 密码留在系统剪贴板里，任何程序都能读到，所以两分钟后清掉。期间复制了别的就不动。
+    private func clearPasteboardLater(ifStill count: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + clearDelay) { [weak self] in
+            guard let monitor = self?.monitor, monitor.pasteboard.changeCount == count else { return }
+            monitor.pasteboard.clearContents()
+            monitor.ignoreCurrentContents()
+        }
+    }
+
     private func purgeExpired() {
-        guard retentionDays > 0 else { return }
-        model.attempt { try model.store.deleteUngrouped(before: .now.addingTimeInterval(-86400 * Double(retentionDays))) }
+        model.attempt {
+            if secretMinutes > 0 {
+                try model.store.deleteUngrouped(before: .now.addingTimeInterval(-60 * Double(secretMinutes)), secretsOnly: true)
+            }
+            if retentionDays > 0 {
+                try model.store.deleteUngrouped(before: .now.addingTimeInterval(-86400 * Double(retentionDays)))
+            }
+        }
+        if shelf.isVisible { model.reload() }
     }
 
     private func registerShortcut() {
@@ -147,6 +175,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             add(label, to: retention, checked: days == retentionDays) { $0.retentionDays = days; $0.purgeExpired() }
         }
         menu.addItem(withTitle: "保留历史", action: nil, keyEquivalent: "").submenu = retention
+
+        let secrets = NSMenu()
+        for (minutes, label) in [(10, "10 分钟后删除"), (60, "1 小时后删除"), (1440, "1 天后删除"), (0, "不自动删除")] {
+            add(label, to: secrets, checked: minutes == secretMinutes) { $0.secretMinutes = minutes; $0.purgeExpired() }
+        }
+        menu.addItem(withTitle: "密码和密钥", action: nil, keyEquivalent: "").submenu = secrets
 
         let opensAtLogin = SMAppService.mainApp.status == .enabled
         add("登录时打开", to: menu, checked: opensAtLogin) { app in
