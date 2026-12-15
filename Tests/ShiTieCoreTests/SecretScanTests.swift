@@ -89,9 +89,25 @@ final class SecretScanTests: XCTestCase {
         XCTAssertTrue(SecretScan(key).isSecretOnly)
     }
 
+    func testAdjacentPrivateKeysAreAllMasked() {
+        func key(_ body: String) -> String { "-----BEGIN PRIVATE" + " KEY-----\n\(body)\n-----END PRIVATE" + " KEY-----" }
+        for separator in ["", " ", "\n", "\r\n"] {
+            let scan = SecretScan(key("TAIL1") + separator + key("TAIL2") + separator + key("TAIL3"))
+            XCTAssertFalse(scan.redacted.contains("TAIL"), separator.debugDescription)
+            XCTAssertTrue(scan.isSecretOnly, separator.debugDescription)
+        }
+    }
+
+    func testBareSegmentedTokensAreSecretOnly() {
+        let part = String(repeating: "aB3d", count: 12)
+        XCTAssertTrue(SecretScan("ey" + "JhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.ey" + "J\(part).\(part)").isSecretOnly)
+        XCTAssertTrue(SecretScan("S" + "G.\(part).\(part)").isSecretOnly)
+    }
+
     func testHostileTextDoesNotStall() {
         for unit in ["password=", "\"token\":\"a1b2c3d4", "eyJaaaaaaaaaa-", "a.", "a://b:", "SG.aaaaaaaaaaaaaaaaa",
-                     "密码：“abcd ", "token=\\\"a1b2c3d4 ", ".eyJaaaaaaaaa"] {
+                     "密码：“abcd ", "token=\\\"a1b2c3d4 ", ".eyJaaaaaaaaa",
+                     "-----BEGIN PRIVATE" + " KEY----------END PRIVATE" + " KEY-----"] {
             let start = Date()
             _ = SecretScan(String(repeating: unit, count: 1_000_000 / unit.count))
             XCTAssertLessThan(Date().timeIntervalSince(start), 5, unit)

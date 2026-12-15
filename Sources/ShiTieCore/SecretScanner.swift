@@ -68,16 +68,19 @@ public struct SecretScan: Equatable {
         var found: [NSRange] = []
         // 匹配引擎遇到极端文本会中途放弃，此时不能当作“没有机密”，整段都按机密处理。
         var aborted = false
-        func search(_ regex: NSRegularExpression, group: Int = 0) -> [NSRange] {
+        func search(_ regex: NSRegularExpression, group: Int = 0, wholeMatch: Bool = false) -> [NSRange] {
             var ranges: [NSRange] = []
             regex.enumerateMatches(in: text, options: .reportCompletion, range: all) { match, flags, _ in
-                if let range = match?.range(at: group), range.location != NSNotFound { ranges.append(range) }
+                if let match, match.range(at: group).location != NSNotFound {
+                    ranges.append(wholeMatch ? match.range : match.range(at: group))
+                }
                 if flags.contains(.internalError) { aborted = true }
             }
             return ranges
         }
         found += tokens.flatMap { search($0) }
-        found += (segmented + labelled).flatMap { search($0, group: 1) }
+        found += segmented.flatMap { search($0, group: 1, wholeMatch: true) }
+        found += labelled.flatMap { search($0, group: 1) }
         found += privateKeys(search(privateKey), in: ns)
         found += search(digitRuns).filter {
             let digits = ns.substring(with: $0).filter { $0 != " " && $0 != "-" }
@@ -93,13 +96,14 @@ public struct SecretScan: Equatable {
 
     private static let closingQuotes = ["\"": "\"", "'": "'", "“": "”"]
 
-    /// 从私钥开头一直到结尾标记那一行；没有结尾标记就到全文末尾。
+    /// 从私钥开头到它的结尾标记；没有结尾标记就到全文末尾。
     private static func privateKeys(_ headers: [NSRange], in text: NSString) -> [NSRange] {
         var keys: [NSRange] = []
         for header in headers where header.location >= keys.last.map(NSMaxRange) ?? 0 {
             let start = NSMaxRange(header)
-            let footer = text.range(of: "-----END ", range: NSRange(location: start, length: text.length - start))
-            let end = footer.location == NSNotFound ? text.length : NSMaxRange(text.lineRange(for: footer))
+            let footer = text.range(of: "-----END [A-Z ]{0,60}-----\\r?\\n?", options: .regularExpression,
+                                    range: NSRange(location: start, length: text.length - start))
+            let end = footer.location == NSNotFound ? text.length : NSMaxRange(footer)
             keys.append(NSRange(location: header.location, length: end - header.location))
         }
         return keys
