@@ -48,8 +48,22 @@ final class SecretScanTests: XCTestCase {
         XCTAssertEqual(SecretScan("{\"password\":\"abc1234\",\"user\":\"bob\"}").redacted, "{\"password\":\"••••••••\",\"user\":\"bob\"}")
     }
 
+    func testLengthNeverHidesASecret() {
+        let long = String(repeating: "aB3d", count: 5000)
+        let samples = [
+            "ey" + "J\(long).ey" + "J\(long).TAIL", "S" + "G.\(long).\(long)TAIL", "postgres://\(long):\(long)TAIL@db/app",
+            "password=abc123,\(long)TAIL", "\"password\":\"abc123 \(long)TAIL\"", "\"password\":\"abc123 \(long) TAIL",
+            "secret=" + String(repeating: "x", count: 300) + "1TAIL",
+        ]
+        for s in samples {
+            XCTAssertTrue(SecretScan(s).found, String(s.prefix(40)))
+            XCTAssertFalse(SecretScan(s).redacted.contains("TAIL"), String(s.prefix(40)))
+        }
+    }
+
     func testHostileTextDoesNotStall() {
-        for unit in ["password=", "\"token\":\"a1b2c3d4", "eyJaaaaaaaaaa-", "a.", "a://b:", "SG.aaaaaaaaaaaaaaaaa"] {
+        for unit in ["password=", "\"token\":\"a1b2c3d4", "eyJaaaaaaaaaa-", "a.", "a://b:", "SG.aaaaaaaaaaaaaaaaa",
+                     "密码：“abcd ", "token=\\\"a1b2c3d4 ", ".eyJaaaaaaaaa"] {
             let start = Date()
             _ = SecretScan(String(repeating: unit, count: 1_000_000 / unit.count))
             XCTAssertLessThan(Date().timeIntervalSince(start), 5, unit)

@@ -41,18 +41,18 @@ public struct SecretScan: Equatable {
         regex("\\b(LTAI|AKID)[A-Za-z0-9]{12,40}\\b"),
         regex("\\bxox[abeprs]-[A-Za-z0-9-]{10,}"),
         regex("\\b(npm_|hf_|dop_v1_|shpat_|r8_)[A-Za-z0-9]{20,}"),
-        regex("\\bSG\\.[A-Za-z0-9_-]{16,256}\\.[A-Za-z0-9_-]{16,}"),
+        regex("(?<![A-Za-z0-9_-])SG\\.[A-Za-z0-9_-]{16,}+\\.[A-Za-z0-9_-]{16,}"),
         regex("\\b[0-9]{8,10}:[A-Za-z0-9_-]{35}\\b"),
-        regex("\\beyJ[A-Za-z0-9_-]{8,512}\\.eyJ[A-Za-z0-9_-]{8,4096}\\.[A-Za-z0-9_-]*"),
+        regex("(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}+\\.eyJ[A-Za-z0-9_-]{8,}+\\.[A-Za-z0-9_-]*"),
     ]
 
     /// 第 1 个捕获组是秘密，前面的是说明文字。
     private static let labelled = [
         // 英文代码里 `password: string` 之类很常见，所以要求值里含数字。
-        regex("(?:password|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)[\"']?\\s*(?:[:=：]|\\bis\\b)\\s*[\"']?((?=[^\\s\"'(){}<>,;]{0,256}[0-9])[^\\s\"'(){}<>,;]{6,})", .caseInsensitive),
+        regex("(?:password|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)[\"']?\\s*(?:[:=：]|\\bis\\b)\\s*[\"']?((?=[^\\s\"'(){}<>,;]{0,256}[0-9]|[^\\s\"'(){}<>,;]{256})[^\\s\"'(){}<>,;]{6,})", .caseInsensitive),
         regex("(?:密码|口令|密钥|秘钥|验证码)\\s*(?:[:=：]|是|为)\\s*[\"'“]?([\\x21-\\x7e]{4,})"),
         regex("\\bbearer\\s+([A-Za-z0-9._~+/-]{20,}=*)", .caseInsensitive),
-        regex("\\b[a-z][a-z0-9+.-]{0,30}://[^\\s/:@]{0,256}:([^\\s/]{1,1024})@", .caseInsensitive),
+        regex("\\b[a-z][a-z0-9+.-]{0,30}://[^\\s/:@]*:([^\\s/]+)@", .caseInsensitive),
     ]
 
     private static let digitRuns = regex("(?<![\\dA-Za-z.])\\d(?:[ -]?\\d){12,18}[Xx]?(?![\\dA-Za-z])")
@@ -72,13 +72,12 @@ public struct SecretScan: Equatable {
         return merged(found)
     }
 
-    /// 单个值最多向后遮这么长，保证总耗时与文本长度成正比。
-    private static let extensionLimit = 4096
     private static let closingQuotes = ["\"": "\"", "'": "'", "“": "”"]
 
-    /// 值里可能有识别规则没覆盖的字符，只遮一半等于泄露。带引号的遮到配对引号，否则遮到空白。
+    /// 值里可能有识别规则没覆盖的字符，只遮一半等于泄露。带引号的遮到配对引号
+    /// （没有配对就遮到行尾），否则遮到空白。已遮住的部分不会再查，所以总耗时与文本长度成正比。
     private static func extended(_ range: NSRange, in text: NSString) -> NSRange {
-        let end = NSMaxRange(range), limit = min(text.length, end + extensionLimit)
+        let end = NSMaxRange(range), limit = text.length
         func upTo(_ position: Int) -> NSRange { NSRange(location: range.location, length: position - range.location) }
 
         if range.location > 0,
@@ -89,6 +88,7 @@ public struct SecretScan: Equatable {
                 if c == quote, i >= end { return upTo(i) }
                 i += c == 92 ? 2 : 1   // 反斜杠后的字符（如 \"）属于值本身
             }
+            return upTo(max(end, min(i, limit)))
         }
         let space = text.rangeOfCharacter(from: .whitespacesAndNewlines, range: NSRange(location: end, length: limit - end)).location
         return upTo(space == NSNotFound ? limit : space)
