@@ -286,4 +286,49 @@ final class CoreTests: XCTestCase {
         try FileManager.default.removeItem(at: folder.appending(path: ".env"))
         XCTAssertTrue(ClipStore.canBackUp([folder], limit: 1000))
     }
+
+    func testImageWithSecretIsMarkedButNotAutoDeleted() throws {
+        let id = try store.add(copy([[(.png, png(7, 7))]]), from: app, at: Date(timeIntervalSince1970: 1))
+        try store.setRecognizedText("登录信息 密码：abcd1234", for: id)
+        XCTAssertEqual(store.clips().first?.isSensitive, true)
+        XCTAssertEqual(store.clips(matching: "abcd1234").count, 0)
+        XCTAssertEqual(store.clips(matching: "登录信息").count, 1)
+        try store.deleteUngrouped(before: .now, secretsOnly: true)
+        XCTAssertEqual(store.count, 1)
+    }
+
+    func testLockedBackupDoesNotBlockDeletion() throws {
+        let file = root.appending(path: "锁定.txt")
+        try Data("x".utf8).write(to: file)
+        XCTAssertEqual(chflags(file.path, UInt32(UF_IMMUTABLE)), 0)
+        defer { chflags(file.path, 0) }
+        try store.add(copy([[(.fileURL, file.dataRepresentation)]]), from: app)
+        try store.add(text("另一条"), from: app)
+        try store.deleteUngrouped()
+        XCTAssertEqual(store.count, 0)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.appending(path: "items").path), [])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    func testMigrationLeavesNoPlaintextOrKeyFiles() throws {
+        store = nil
+        let id = UUID().uuidString, orphan = UUID().uuidString
+        for folder in [item(id, "files/0"), item(orphan)] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        try PropertyListEncoder().encode(text("甲")).write(to: item(id, "payload.plist"))
+        try Data("k".utf8).write(to: item(id, "files/0/server.pem"))
+        try Data("残留".utf8).write(to: item(orphan, "payload.plist"))
+        do {
+            let old = try Database(path: root.appending(path: "history.sqlite").path)
+            try old.run("CREATE TABLE clips(id TEXT, created REAL, app_id TEXT, app_name TEXT)")
+            try old.run("CREATE TABLE boards(id INTEGER, name TEXT, color INTEGER)")
+            try old.run("CREATE TABLE board_clips(board_id INTEGER, clip_id TEXT)")
+            try old.run("INSERT INTO clips VALUES(?, 9, 'a', 'b')", [.text(id)])
+        }
+        try reopen()
+        XCTAssertEqual(store.clips().map(\.id), [id])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: item(orphan).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: item(id, "files").path))
+    }
 }

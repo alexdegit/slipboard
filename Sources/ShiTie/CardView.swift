@@ -66,6 +66,11 @@ struct CardView: View {
             Theme.color(hex: clip.excerpt).overlay(
                 Text(clip.excerpt.uppercased()).font(.system(size: 15, weight: .medium, design: .monospaced))
                     .padding(.horizontal, 8).padding(.vertical, 4).background(.regularMaterial, in: Capsule()))
+        case .image where clip.isSensitive:
+            VStack(spacing: 8) {
+                Image(systemName: "lock.fill").font(.system(size: 24))
+                Text("图片里有密码或密钥").font(.system(size: 12))
+            }.foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
         case .image:
             Thumbnail(id: clip.id, store: store).frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.primary.opacity(0.04))

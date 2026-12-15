@@ -57,6 +57,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if self.shelf.isVisible { self.model.reload() }
         }, onFailure: { [weak self] error in
             self?.model.notice = "有内容没能保存：\(error.localizedDescription)"
+        }, onRecognized: { [weak self] in
+            guard let self, self.shelf.isVisible else { return }
+            self.model.reload()
         })
         model.paste = { [weak self] in self?.paste($0, plain: $1) }
         model.copy = { [weak self] clip in

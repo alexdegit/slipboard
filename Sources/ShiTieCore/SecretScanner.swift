@@ -8,19 +8,20 @@ public struct SecretScan: Equatable {
     /// 除了秘密几乎没有别的文字。便条、文章里夹着密码则为 false，这种不应自动删除。
     public let isSecretOnly: Bool
 
-    static let scanLimit = 200_000
     static let otherTextLimit = 24
 
     public init(_ text: String) {
-        let head = String(text.prefix(Self.scanLimit))
-        let ranges = Self.ranges(in: head)
+        let ranges = Self.ranges(in: text)
         found = !ranges.isEmpty
         isSecretOnly = found && text.utf16.count - ranges.reduce(0) { $0 + $1.length } <= Self.otherTextLimit
-        let result = NSMutableString(string: head)
-        for range in ranges.sorted(by: { $0.location > $1.location }) {
-            result.replaceCharacters(in: range, with: "••••••••")
+        // 是否自动删除按识别到的部分算，打码则宁多勿少：一直遮到引号或空白为止。
+        var result = "", position = 0
+        let ns = text as NSString
+        for range in Self.merged(ranges.map { Self.extended($0, in: ns) }) {
+            result += ns.substring(with: NSRange(location: position, length: range.location - position)) + "••••••••"
+            position = NSMaxRange(range)
         }
-        redacted = (result as String) + text.dropFirst(Self.scanLimit)
+        redacted = result + ns.substring(from: position)
     }
 
     private static func regex(_ pattern: String, _ options: NSRegularExpression.Options = []) -> NSRegularExpression {
@@ -48,7 +49,7 @@ public struct SecretScan: Equatable {
         regex("(?:password|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)[\"']?\\s*(?:[:=：]|\\bis\\b)\\s*[\"']?((?=[^\\s\"'(){}<>,;]*[0-9])[^\\s\"'(){}<>,;]{6,})", .caseInsensitive),
         regex("(?:密码|口令|密钥|秘钥|验证码)\\s*(?:[:=：]|是|为)\\s*[\"'“]?([\\x21-\\x7e]{4,})"),
         regex("\\bbearer\\s+([A-Za-z0-9._~+/-]{20,}=*)", .caseInsensitive),
-        regex("\\b[a-z][a-z0-9+.-]*://[^\\s/:@]+:([^\\s/@]+)@", .caseInsensitive),
+        regex("\\b[a-z][a-z0-9+.-]*://[^\\s/:@]*:([^\\s/]+)@", .caseInsensitive),
     ]
 
     private static let digitRuns = regex("(?<![\\dA-Za-z.])\\d(?:[ -]?\\d){12,18}[Xx]?(?![\\dA-Za-z])")
@@ -65,8 +66,26 @@ public struct SecretScan: Equatable {
         if found.isEmpty, looksLikePassword(trimmed) || looksLikeRandomKey(trimmed) || looksLikeSeedPhrase(trimmed) {
             return [all]
         }
-        // 合并重叠，否则依次替换时位置会错。
-        return found.sorted { $0.location < $1.location }.reduce(into: []) { merged, range in
+        return merged(found)
+    }
+
+    /// 值里可能有识别规则没覆盖的字符，只遮一半等于泄露。带引号的遮到配对引号，否则遮到空白。
+    private static func extended(_ range: NSRange, in text: NSString) -> NSRange {
+        let end = NSMaxRange(range), rest = NSRange(location: end, length: text.length - end)
+        let quote = range.location > 0 ? text.substring(with: NSRange(location: range.location - 1, length: 1)) : ""
+        if quote == "\"" || quote == "'" {
+            let line = text.rangeOfCharacter(from: .newlines, range: rest).location
+            let close = text.range(of: quote, range: rest).location
+            if close != NSNotFound, line == NSNotFound || close < line {
+                return NSRange(location: range.location, length: close - range.location)
+            }
+        }
+        let space = text.rangeOfCharacter(from: .whitespacesAndNewlines, range: rest).location
+        return NSRange(location: range.location, length: (space == NSNotFound ? text.length : space) - range.location)
+    }
+
+    private static func merged(_ ranges: [NSRange]) -> [NSRange] {
+        ranges.sorted { $0.location < $1.location }.reduce(into: []) { merged, range in
             if let last = merged.last, NSMaxRange(last) > range.location {
                 merged[merged.count - 1] = NSUnionRange(last, range)
             } else { merged.append(range) }

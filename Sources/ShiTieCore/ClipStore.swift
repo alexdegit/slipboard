@@ -153,10 +153,8 @@ public final class ClipStore {
         let known = Set(entries.map(\.id)), onDisk = folders()
         for id in onDisk where !known.contains(id) {
             guard FileManager.default.fileExists(atPath: payloadURL(id).path) else {
-                // 内容最后才写，没有它说明保存没完成。旧版明文目录除外。
-                if !FileManager.default.fileExists(atPath: folder(id).appending(path: "payload.plist").path) {
-                    try FileManager.default.removeItem(at: folder(id))
-                }
+                // 内容最后才写，没有它说明保存没完成。此时迁移已结束，剩下的旧版明文也是没登记过的残留。
+                try Self.removeFolder(folder(id))
                 continue
             }
             do {
@@ -199,6 +197,12 @@ public final class ClipStore {
             for name in ["payload.plist", "thumb.png"] {
                 let url = folder(row.id).appending(path: name)
                 if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+            }
+            // 第一版会备份密钥文件，按现在的规则去掉。
+            let backup = folder(row.id).appending(path: "files")
+            let walker = FileManager.default.enumerator(at: backup, includingPropertiesForKeys: nil)
+            if walker?.contains(where: { ($0 as? URL).map(SecretScan.isSensitiveFile) ?? false }) == true {
+                try Self.removeFolder(backup)
             }
         }
         try FileManager.default.removeItem(at: old)
@@ -347,7 +351,13 @@ public final class ClipStore {
             var entry = entries[i]
             entry.meta.needsRecognition = false
             // 截图里的密钥同样不进搜索文字。
-            if !text.isEmpty { entry.meta.search += "\n" + SecretScan(text).redacted }
+            let scan = SecretScan(text)
+            if !text.isEmpty { entry.meta.search += "\n" + scan.redacted }
+            // 遮住图片，但不当作“纯密码”自动删除：截图里通常还有别的内容。
+            if scan.found {
+                entry.meta.isSensitive = true
+                entry.meta.search += "\n敏感"
+            }
             entry.haystack = Self.searchable(entry.meta.search)
             try db.run("UPDATE clips SET meta = ? WHERE id = ?", [.blob(sealMeta(entry.meta, id)), .text(id)])
             entries[i] = entry
@@ -380,12 +390,33 @@ public final class ClipStore {
 
     /// 先删内容再删索引：中途退出时，启动核对会清掉空索引，而不会让已删的内容复活。
     private func remove(_ ids: [String]) throws {
+        var failure: Error?
         for id in ids {
-            if FileManager.default.fileExists(atPath: folder(id).path) { try FileManager.default.removeItem(at: folder(id)) }
-            try db.run("DELETE FROM clips WHERE id = ?", [.text(id)])
-            entries.removeAll { $0.id == id }
-            for board in members.keys { members[board]?.remove(id) }
+            do {
+                try Self.removeFolder(folder(id))
+                try db.run("DELETE FROM clips WHERE id = ?", [.text(id)])
+                entries.removeAll { $0.id == id }
+                for board in members.keys { members[board]?.remove(id) }
+            } catch { failure = error }   // 一条删不掉，不能让其余的也留着。
         }
+        if let failure { throw failure }
+    }
+
+    /// 备份会带上原文件的“锁定”标记和只读权限，直接删除会失败。
+    private static func removeFolder(_ url: URL) throws {
+        let files = FileManager.default
+        guard files.fileExists(atPath: url.path) else { return }
+        if (try? files.removeItem(at: url)) != nil { return }
+        func unlock(_ path: String) {
+            var info = stat()
+            guard lstat(path, &info) == 0 else { return }
+            lchflags(path, 0)
+            guard info.st_mode & S_IFMT == S_IFDIR else { return }
+            chmod(path, 0o700)
+            for name in (try? files.contentsOfDirectory(atPath: path)) ?? [] { unlock("\(path)/\(name)") }
+        }
+        unlock(url.path)
+        try files.removeItem(at: url)
     }
 
     // MARK: 读取

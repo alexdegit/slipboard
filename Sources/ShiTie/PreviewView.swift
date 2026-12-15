@@ -45,6 +45,11 @@ private struct PreviewContent: View {
 
     @ViewBuilder private func content(_ snapshot: Snapshot) -> some View {
         switch clip.kind {
+        case .image where clip.isSensitive && !isRevealed:
+            VStack(spacing: 12) {
+                Label("图片里有密码或密钥", systemImage: "lock.fill").foregroundStyle(.secondary)
+                Button("显示原图") { isRevealed = true }
+            }
         case .image:
             if let image = snapshot.imageData.flatMap(NSImage.init(data:)) {
                 Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: image.size.width, maxHeight: image.size.height).padding(16)

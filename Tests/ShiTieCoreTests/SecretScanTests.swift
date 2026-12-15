@@ -30,6 +30,27 @@ final class SecretScanTests: XCTestCase {
         for s in samples { XCTAssertFalse(SecretScan(s).found, s) }
     }
 
+    func testRedactsWholeValueAndWholeText() {
+        let samples = ["password=abc123{TAIL", "password: \"abc123 x,(TAIL\"", "{'token':'abc123<TAIL'}", "postgres://me:p1@ss@TAIL@db.local/app",
+                       "redis://:abcTAIL@h/0", String(repeating: "长", count: 300_000) + " password=abc123TAIL"]
+        for s in samples {
+            XCTAssertTrue(SecretScan(s).found)
+            XCTAssertFalse(SecretScan(s).redacted.contains("TAIL"), String(s.suffix(60)))
+        }
+        XCTAssertTrue(SecretScan("postgres://me:s3cret@db.local/app").redacted.hasPrefix("postgres://me:••••••••"))
+    }
+
+    func testOneLineConfigIsNotSecretOnly() {
+        XCTAssertFalse(SecretScan("password=abc123;" + String(repeating: "x=y;", count: 50)).isSecretOnly)
+    }
+
+    func testLargeTextIsScannedInReasonableTime() {
+        let text = String(repeating: "const value = compute(index, 42); // 普通代码\n", count: 60_000)
+        let start = Date()
+        XCTAssertFalse(SecretScan(text).found)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 8)
+    }
+
     func testNoteContainingPasswordIsNotSecretOnly() {
         XCTAssertFalse(SecretScan("服务器资料\n地址 10.0.0.2\n用户 admin\n密码：Hunter2026\n备注：周五维护").isSecretOnly)
         XCTAssertTrue(SecretScan("OPENAI_API_KEY=abc123def").isSecretOnly)

@@ -9,6 +9,7 @@ final class ClipboardMonitor {
     /// 参数是条目 id 和当时的剪贴板计数。
     private let onSaved: (String, Int) -> Void
     private let onFailure: (Error) -> Void
+    private let onRecognized: () -> Void
     /// 密码管理器里复制的一律不记录，即使它没打保密标记。
     private static let excludedApps: Set<String> = [
         "com.apple.Passwords", "com.apple.keychainaccess", "com.bitwarden.desktop", "com.1password.1password",
@@ -23,11 +24,12 @@ final class ClipboardMonitor {
     private var activity: NSObjectProtocol?
     var isPaused = false
 
-    init(pasteboard: NSPasteboard, store: ClipStore, onSaved: @escaping (String, Int) -> Void, onFailure: @escaping (Error) -> Void) {
+    init(pasteboard: NSPasteboard, store: ClipStore, onSaved: @escaping (String, Int) -> Void, onFailure: @escaping (Error) -> Void, onRecognized: @escaping () -> Void) {
         self.pasteboard = pasteboard
         self.store = store
         self.onSaved = onSaved
         self.onFailure = onFailure
+        self.onRecognized = onRecognized
         seen = pasteboard.changeCount
     }
 
@@ -71,6 +73,7 @@ final class ClipboardMonitor {
             do {
                 let text = try store.snapshot(id).imageData.flatMap(Self.recognizeText) ?? ""
                 try store.setRecognizedText(text, for: id)
+                DispatchQueue.main.async(execute: onRecognized)
             } catch { NSLog("拾贴：保存识别文字失败 \(error)") }
         }
     }
